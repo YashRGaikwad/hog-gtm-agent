@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Hog GTM Agent</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div class="container">
+
+    <div class="header">
+        <div class="eyebrow">YC F25 Demo</div>
+        <h1>The Hog GTM Agent</h1>
+        <p class="subtitle">An autonomous outbound agent powered entirely by The Hog API</p>
+    </div>
+
+    <!-- PANEL 1: PROSPECT FINDER -->
+    <div class="panel" id="panel-1">
+        <div class="panel-header">
+            <span class="panel-num">01</span>
+            <div>
+                <div class="panel-title">Prospect Finder</div>
+                <div class="panel-desc">Find and score target accounts using The Hog company search</div>
+            </div>
+        </div>
+        <div class="panel-body">
+            <div class="input-row">
+                <input
+                    type="text"
+                    id="search-query"
+                    placeholder="B2B SaaS companies with outbound sales teams"
+                    value="B2B SaaS companies with outbound sales teams"
+                />
+                <button onclick="searchCompanies()" id="search-btn">Find Prospects</button>
+            </div>
+            <div id="search-status" class="status-msg"></div>
+            <div id="companies-list"></div>
+        </div>
+    </div>
+
+    <!-- PANEL 2: SIGNAL DETECTOR -->
+    <div class="panel" id="panel-2" style="opacity:0.4; pointer-events:none;">
+        <div class="panel-header">
+            <span class="panel-num">02</span>
+            <div>
+                <div class="panel-title">Signal Detector</div>
+                <div class="panel-desc">Detect live signals for the selected prospect using Hog monitors</div>
+            </div>
+        </div>
+        <div class="panel-body">
+            <div id="selected-company" class="selected-label">Select a company from above</div>
+            <div id="signals-list"></div>
+        </div>
+    </div>
+
+    <!-- PANEL 3: EMAIL DRAFTER -->
+    <div class="panel" id="panel-3" style="opacity:0.4; pointer-events:none;">
+        <div class="panel-header">
+            <span class="panel-num">03</span>
+            <div>
+                <div class="panel-title">Email Drafter</div>
+                <div class="panel-desc">AI drafts a personalized email anchored to the detected signal</div>
+            </div>
+        </div>
+        <div class="panel-body">
+            <div id="email-status" class="status-msg"></div>
+            <div id="email-output"></div>
+        </div>
+    </div>
+
+    <!-- PANEL 4: PIPELINE DASHBOARD -->
+    <div class="panel" id="panel-4">
+        <div class="panel-header">
+            <span class="panel-num">04</span>
+            <div>
+                <div class="panel-title">Pipeline Dashboard</div>
+                <div class="panel-desc">Every prospect the agent has found, scored, and drafted for in this session</div>
+            </div>
+        </div>
+        <div class="panel-body">
+            <div id="pipeline-empty" class="empty-state">No prospects yet. Run the agent to populate the pipeline.</div>
+            <table id="pipeline-table" style="display:none;">
+                <thead>
+                    <tr>
+                        <th>Company</th>
+                        <th>Industry</th>
+                        <th>Employees</th>
+                        <th>ICP Score</th>
+                        <th>Tier</th>
+                        <th>Signal</th>
+                        <th>Email</th>
+                    </tr>
+                </thead>
+                <tbody id="pipeline-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    let selectedCompany = null;
+    let selectedSignal = null;
+    let pipeline = [];
+
+    async function searchCompanies() {
+        const query = document.getElementById("search-query").value;
+        const btn = document.getElementById("search-btn");
+        const status = document.getElementById("search-status");
+        const list = document.getElementById("companies-list");
+
+        btn.disabled = true;
+        btn.textContent = "Searching...";
+        status.textContent = "The Hog is searching for companies matching your ICP...";
+        status.className = "status-msg loading";
+        list.innerHTML = "";
+
+        try {
+            const res = await fetch("/search_companies", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ query }),
+            });
+
+            const data = await res.json();
+
+            if (data.error) {
+                status.textContent = "Error: " + data.error;
+                status.className = "status-msg error";
+                return;
+            }
+
+            status.textContent = `Found ${data.companies.length} companies matching your ICP. Select one to detect signals.`;
+            status.className = "status-msg success";
+
+            data.companies.forEach(company => {
+                const card = document.createElement("div");
+                card.className = "company-card";
+                card.innerHTML = `
+                    <div class="company-info">
+                        <div class="company-name">${company.name}</div>
+                        <div class="company-meta">${company.industry} · ${company.location || 'Location unknown'}</div>
+                    </div>
+                    <div class="company-right">
+                        <div class="score-badge">${company.score}</div>
+                        <div class="tier-badge tier-${company.tier.replace(" ", "-").toLowerCase()}">${company.tier}</div>
+                        <button onclick="selectCompany('${company.name}', '${company.domain}', '${company.tier}', ${company.score})">
+                            Detect Signals
+                        </button>
+                    </div>
+                `;
+                list.appendChild(card);
+            });
+
+            document.getElementById("panel-2").style.opacity = "1";
+            document.getElementById("panel-2").style.pointerEvents = "all";
+
+        } catch (err) {
+            status.textContent = "Something went wrong. Try again.";
+            status.className = "status-msg error";
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "Find Prospects";
+        }
+    }
+
+    async function selectCompany(name, domain, tier, score) {
+        selectedCompany = { name, domain, tier, score };
+
+        document.getElementById("selected-company").textContent = `Detecting signals for ${name}...`;
+        document.getElementById("signals-list").innerHTML = "";
+
+        const panel2 = document.getElementById("panel-2");
+        panel2.scrollIntoView({ behavior: "smooth" });
+
+        try {
+            const res = await fetch("/find_signal", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ company_name: name, domain }),
+            });
+
+            const data = await res.json();
+
+            if (data.error) {
+                document.getElementById("selected-company").textContent = "Error detecting signals.";
+                return;
+            }
+
+            document.getElementById("selected-company").textContent = `Live signals detected for ${name}`;
+
+            data.signals.forEach(signal => {
+                const card = document.createElement("div");
+                card.className = "signal-card";
+                card.innerHTML = `
+                    <div class="signal-info">
+                        <div class="signal-type">${signal.type}</div>
+                        <div class="signal-desc">${signal.description}</div>
+                    </div>
+                    <div class="signal-right">
+                        <div class="strength-badge strength-${signal.strength.toLowerCase()}">${signal.strength}</div>
+                        <button onclick="draftEmail('${name}', '${signal.description}', '${tier}')">
+                            Draft Email
+                        </button>
+                    </div>
+                `;
+                document.getElementById("signals-list").appendChild(card);
+            });
+
+            document.getElementById("panel-3").style.opacity = "1";
+            document.getElementById("panel-3").style.pointerEvents = "all";
+
+        } catch (err) {
+            document.getElementById("selected-company").textContent = "Something went wrong.";
+        }
+    }
+
+    async function draftEmail(companyName, signal, tier) {
+        const status = document.getElementById("email-status");
+        const output = document.getElementById("email-output");
+
+        status.textContent = "Drafting personalized email using signal context...";
+        status.className = "status-msg loading";
+        output.innerHTML = "";
+
+        document.getElementById("panel-3").scrollIntoView({ behavior: "smooth" });
+
+        try {
+            const res = await fetch("/draft_email", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ company_name: companyName, signal, tier }),
+            });
+
+            const data = await res.json();
+
+            if (data.error) {
+                status.textContent = "Error drafting email.";
+                status.className = "status-msg error";
+                return;
+            }
+
+            status.textContent = "Email drafted and ready for review.";
+            status.className = "status-msg success";
+
+            output.innerHTML = `
+                <div class="email-card">
+                    <div class="email-label">Draft Email for ${companyName}</div>
+                    <div class="email-body">${data.email.replace(/\n/g, "<br>")}</div>
+                </div>
+            `;
+
+            addToPipeline(companyName, signal, tier, data.email);
+
+        } catch (err) {
+            status.textContent = "Something went wrong.";
+            status.className = "status-msg error";
+        }
+    }
+
+    function addToPipeline(company, signal, tier, email) {
+        pipeline.push({ company, signal, tier, email });
+
+        document.getElementById("pipeline-empty").style.display = "none";
+        document.getElementById("pipeline-table").style.display = "table";
+
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td>${company}</td>
+            <td>${selectedCompany?.industry || "SaaS"}</td>
+            <td>${selectedCompany?.employeeCount || "N/A"}</td>
+            <td><span class="score-badge small">${selectedCompany?.score || "N/A"}</span></td>
+            <td><span class="tier-badge tier-${tier.replace(" ", "-").toLowerCase()} small">${tier}</span></td>
+            <td>${signal.substring(0, 40)}...</td>
+            <td><span class="drafted-badge">Drafted</span></td>
+        `;
+        document.getElementById("pipeline-body").appendChild(row);
+
+        document.getElementById("panel-4").scrollIntoView({ behavior: "smooth" });
+    }
+</script>
+
+</body>
+</html>
